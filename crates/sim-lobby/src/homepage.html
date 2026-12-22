@@ -999,6 +999,9 @@ function cleanMissionNumber(mapValue) {
 
 const RETAIL_PVP = 'Original MC2 PvP';
 const demoMultiplayer = document.documentElement.hasAttribute('data-mc2-demo');
+// Scope the exclusion to the private room, including guests and host changes.
+const countMode = new URLSearchParams(location.search).get('counts');
+const testRoom = demoMultiplayer && (navigator.webdriver || countMode === 'test');
 
 function isMc2Room(r) {
   return Boolean(
@@ -1239,6 +1242,7 @@ function enterGame(url, status, activity, keepPresence = true) {
     frame.focus();
   });
   $('flight-activity').textContent = activity;
+  window.demoRoomStep?.(ws, 'display', frame);
   if (!reuse) {
     frame.src = target.href;
     $('game-view').append(frame);
@@ -1256,6 +1260,7 @@ function enterGame(url, status, activity, keepPresence = true) {
 }
 
 function returnToHub() {
+  window.demoRoomStep?.(ws, 'return');
   $('flight-frame')?.remove();
   $('game-view').classList.add('hidden');
   document.body.classList.remove('in-flight');
@@ -1404,6 +1409,7 @@ $('panel-coop').addEventListener('submit', async e => {
     friendly_fire: $('coop-ff').value,
     ai_tier: 'Classic 1995 FSM',
     wingmen: Number($('coop-wingmen').value),
+    test_room: testRoom,
     public: $('coop-public').value === 'true'
   };
   try {
@@ -1494,6 +1500,7 @@ $('panel-pvp').addEventListener('submit', async e => {
     friendly_fire: 'Full',
     ai_tier: 'Classic',
     wingmen: Number($('pvp-ai').value),
+    test_room: testRoom,
     public: $('pvp-public').value === 'true'
   };
   try {
@@ -1732,6 +1739,7 @@ function join(code, name, retry = 0) {
         }
         const u = campaignUrl();
         u.searchParams.set('coop', room.code);
+        if (!room.test_room) window.demoRoomStep?.(current, 'loading');
         try {
           if (health.mc2_pool?.enabled) $('launch-info').textContent = 'Connecting to your MC2 server…';
           const sid = await campaignSession({ kind: 'coop', room: room.code, player: participants[mySlot].name });
@@ -1739,9 +1747,11 @@ function join(code, name, retry = 0) {
           if (sid) u.searchParams.set('sid', sid);
         } catch (err) {
           $('launch-info').textContent = '';
+          window.demoRoomStep?.(current, 'session_error');
           $('lobby-error').textContent = err.message || String(err);
           return;
         }
+        window.demoRoomStep?.(current, 'admitted');
         u.searchParams.set('slot', String(mySlot));
         const label = room.mode === RETAIL_PVP ? 'Original MC2 PvP' : 'Co-op';
         $('launch-info').textContent = 'Launching ' + label + '… ';
@@ -2386,12 +2396,15 @@ async function hostDemoMap(map) {
     const response = await fetch('/api/rooms', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, signal: cancel.signal,
       body: JSON.stringify({name, host:'Pilot', game:'OpenCarpet2', mode:pvp ? RETAIL_PVP : 'Co-op Campaign',
-        map, max_players:4, public:false, friendly_fire:pvp ? 'Full' : 'Off',
+        map, max_players:4, public:false, test_room:testRoom, friendly_fire:pvp ? 'Full' : 'Off',
         ai_tier:pvp ? 'Classic' : 'Classic 1995 FSM', wingmen:0}),
     });
     const result = await response.json();
     if (!response.ok || !/^[2-9A-HJ-NP-Z]{4}$/.test(result.code)) throw new Error('Room unavailable');
-    location.replace('/?room=' + result.code);
+    const next = new URL('/', location.origin);
+    next.searchParams.set('room', result.code);
+    if (countMode === 'off' || countMode === 'test') next.searchParams.set('counts', countMode);
+    location.replace(next);
   } catch {
     wait.close();
     selectTab(pvp ? 'pvp' : 'coop');

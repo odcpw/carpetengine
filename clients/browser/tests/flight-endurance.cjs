@@ -93,9 +93,69 @@ function trackGameStream() {
   window.WebSocket = class extends NativeSocket {
     constructor(...args) {
       super(...args);
-      if (new URL(this.url).pathname === '/original-api/stream') window.gameStreams.push(this);
+      if (new URL(this.url).pathname !== '/original-api/stream') return;
+      window.gameStreams.push(this);
+      // Count from the handshake. A WAN burst may have filled part of
+      // the window by the time the test pauses the deflate reader.
+      this.received = this.decoded = this.peak = 0;
+      this.addEventListener('message', e => {
+        if (typeof e.data !== 'string') {
+          this.received++;
+          this.peak = Math.max(this.peak, this.received - this.decoded);
+        }
+      });
+    }
+    send(data) {
+      if (this.received && typeof data === 'string' && data.startsWith('{')) {
+        const message = JSON.parse(data);
+        if (Number.isInteger(message.decoded)) this.decoded = message.decoded;
+      }
+      super.send(data);
     }
   };
+}
+
+// Pause only the guest's deflate reader. Commands, network delivery and
+// the host simulation stay live, so a growing decoder queue is observable.
+async function checkSlowStream(host, guest) {
+  await guest.evaluate(() => {
+    const socket = window.gameStreams.at(-1);
+    if (socket?.readyState !== WebSocket.OPEN) throw new Error('Missing guest stream');
+    const original = Response.prototype.arrayBuffer;
+    const gate = new Promise(resolve => {
+      window.resumeDecoder = () => { Response.prototype.arrayBuffer = original; resolve(); };
+    });
+    Response.prototype.arrayBuffer = async function () {
+      if (!this.url) {
+        window.decoderPaused = true;
+        await gate;
+      }
+      return original.call(this);
+    };
+    window.decoderPaused = false;
+    window.snapshotReads = 0;
+  });
+  try {
+    await guest.waitForFunction(() => {
+      const socket = window.gameStreams[0];
+      return window.decoderPaused && socket.received - socket.decoded >= 4;
+    }, null, {timeout: 10000});
+    const start = await host.evaluate(() => Number(window.originalMetrics.render_tick));
+    await host.waitForFunction(t => Number(window.originalMetrics.render_tick) >= t + 60, start);
+    const queue = await guest.evaluate(() => {
+      const socket = window.gameStreams[0];
+      return [socket.received - socket.decoded, socket.peak];
+    });
+    assert.deepEqual(queue, [4, 4], 'Unexpected decoder window during stall');
+  } finally {
+    await guest.evaluate(() => window.resumeDecoder());
+  }
+  const target = await host.evaluate(() => Number(window.originalMetrics.render_tick));
+  await guest.waitForFunction(t => Number(window.originalMetrics.render_tick) >= t, target);
+  assert.deepEqual(await guest.evaluate(() => [
+    window.gameStreams.length, window.gameStreams[0].readyState, window.snapshotReads,
+  ]), [1, 1, 0], 'Guest replaced the stream or fell back to HTTP');
+  console.log('PASS stalled guest caught up on the same socket after 60 host ticks');
 }
 
 async function reconnect(frame, players) {
@@ -116,4 +176,4 @@ async function reconnect(frame, players) {
   console.log('PASS guest stream recovered in flight');
 }
 
-module.exports = { trackGameStream, reconnect, installMonitor, sample, cycleGraphics, soak };
+module.exports = { trackGameStream, checkSlowStream, reconnect, installMonitor, sample, cycleGraphics, soak };

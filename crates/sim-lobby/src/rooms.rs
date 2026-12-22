@@ -16,6 +16,7 @@ const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct CreateRoom {
+    pub test_room: bool,
     pub name: String,
     pub host: String,
     pub game: String,
@@ -40,6 +41,7 @@ impl CreateRoom {
 impl Default for CreateRoom {
     fn default() -> Self {
         Self {
+            test_room: false,
             name: "New room".into(),
             host: "Host".into(),
             game: "OpenCarpet2".into(),
@@ -62,6 +64,8 @@ pub struct Player {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct RoomInfo {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub test_room: bool,
     pub code: String,
     pub name: String,
     pub host: String,
@@ -191,6 +195,19 @@ impl Rooms {
             self.entries.values().map(|r| r.peers.len()).sum(),
         )
     }
+    // Operational health must still count test seats for deployment and
+    // capacity checks. Only the anonymous player report uses this view.
+    pub(crate) fn demo_activity(&self) -> (usize, usize) {
+        self.entries
+            .values()
+            .filter(|room| !room.info.test_room && !room.peers.is_empty())
+            .fold((0, 0), |(players, matches), room| {
+                (
+                    players + room.peers.len(),
+                    matches + usize::from(room.info.state == "in_game"),
+                )
+            })
+    }
     pub fn list(&self) -> Vec<RoomInfo> {
         self.entries
             .values()
@@ -231,6 +248,7 @@ impl Rooms {
             })
             .ok_or("room codes exhausted")?;
         let info = RoomInfo {
+            test_room: c.test_room && !c.public,
             code: code.clone(),
             name: c.name,
             host: c.host,
@@ -334,6 +352,15 @@ impl Rooms {
             }
         }
     }
+    pub(crate) fn launch_sockets(&self, code: &str) -> Vec<u64> {
+        let Some(r) = self.entries.get(code) else {
+            return vec![];
+        };
+        let mut sockets: Vec<_> = r.peers.iter().map(|(&id, p)| (p.player.slot, id)).collect();
+        sockets.sort_unstable();
+        sockets.into_iter().map(|(_, id)| id).collect()
+    }
+
     pub fn launch(&mut self, code: &str, id: u64) -> Result<Vec<Player>, &'static str> {
         let r = self.entries.get_mut(code).ok_or("room not found")?;
         if !r.peers.get(&id).is_some_and(|p| p.player.host) {
