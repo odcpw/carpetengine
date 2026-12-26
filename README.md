@@ -16,7 +16,7 @@ turn a piece of artwork into a landscape someone can fly over?
 
 I loved playing *Magic Carpet* when it came out. I loved the sequel even more.
 Years later, AI gave me the chance to explore that question by building
-an engine. It’s my tribute to the people at Bullfrog who learned to
+an engine. It’s a tribute to the people at Bullfrog who learned to
 program by hand. I hope someone else uses it to bring a picture of
 their own to life.
 
